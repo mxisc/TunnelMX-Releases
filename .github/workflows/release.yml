@@ -1,0 +1,65 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release tag version (e.g. v1.0.0)
+        required: true
+        type: string
+      source_ref:
+        description: Source tag or branch in mxisc/TunnelMX (e.g. v1.0.0 or main)
+        required: false
+        default: main
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Resolve version
+        id: meta
+        run: |
+          VERSION="${{ inputs.version }}"
+          if [[ ! "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid version tag: $VERSION" >&2
+            exit 1
+          fi
+          SOURCE_REF="${{ inputs.source_ref }}"
+          if [[ -z "$SOURCE_REF" ]]; then
+            SOURCE_REF="main"
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "source_ref=$SOURCE_REF" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          repository: mxisc/TunnelMX
+          ref: ${{ steps.meta.outputs.source_ref }}
+          path: src
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: src/go.mod
+      - name: Build and sign release artifacts
+        env:
+          LANRELAY_UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          if [[ -z "$LANRELAY_UPDATE_SIGNING_KEY" ]]; then
+            echo "UPDATE_SIGNING_KEY secret is not configured" >&2
+            exit 1
+          fi
+          ./src/scripts/build-release.sh "${{ steps.meta.outputs.version }}" "https://github.com/${GITHUB_REPOSITORY}/releases/download/${{ steps.meta.outputs.version }}" "$GITHUB_WORKSPACE/dist-release/${{ steps.meta.outputs.version }}"
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VERSION="${{ steps.meta.outputs.version }}"
+          FILES=("$GITHUB_WORKSPACE/dist-release/$VERSION"/lanrelay-* "$GITHUB_WORKSPACE/dist-release/$VERSION/signed-manifest.json")
+          if gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$VERSION" "${FILES[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$VERSION" "${FILES[@]}" --repo "$GITHUB_REPOSITORY" --title "TunnelMX $VERSION" --generate-notes
+          fi
